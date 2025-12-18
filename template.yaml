@@ -1,0 +1,274 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  serverless-job-api
+  A production-style serverless REST API for tracking job applications
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - prod
+    Description: Deployment environment
+
+Globals:
+  Function:
+    Timeout: 10
+    MemorySize: 256
+    Runtime: nodejs20.x
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref JobApplicationsTable
+        ENVIRONMENT: !Ref Environment
+    Tracing: Active
+
+Resources:
+  # ============================================================================
+  # DynamoDB Table
+  # ============================================================================
+  JobApplicationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub job-applications-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: status-createdAt-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ============================================================================
+  # API Gateway
+  # ============================================================================
+  JobApplicationsApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub job-applications-api-${Environment}
+      StageName: !Ref Environment
+      Cors:
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key'"
+        AllowOrigin: "'*'"
+      Auth:
+        ApiKeyRequired: false
+        UsagePlan:
+          CreateUsagePlan: PER_API
+          UsagePlanName: !Sub job-applications-usage-plan-${Environment}
+          Throttle:
+            BurstLimit: 100
+            RateLimit: 50
+          Quota:
+            Limit: 1000
+            Period: DAY
+
+  # ============================================================================
+  # Lambda Functions
+  # ============================================================================
+  CreateJobApplicationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub create-job-application-${Environment}
+      CodeUri: src/handlers/
+      Handler: create.handler
+      Description: Create a new job application
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobApplicationsTable
+      Events:
+        CreateJobApplication:
+          Type: Api
+          Properties:
+            RestApiId: !Ref JobApplicationsApi
+            Path: /applications
+            Method: POST
+            Auth:
+              ApiKeyRequired: true
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - create.ts
+
+  ListJobApplicationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub list-job-applications-${Environment}
+      CodeUri: src/handlers/
+      Handler: list.handler
+      Description: List all job applications
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref JobApplicationsTable
+      Events:
+        ListJobApplications:
+          Type: Api
+          Properties:
+            RestApiId: !Ref JobApplicationsApi
+            Path: /applications
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - list.ts
+
+  GetJobApplicationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub get-job-application-${Environment}
+      CodeUri: src/handlers/
+      Handler: get.handler
+      Description: Get a single job application by ID
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref JobApplicationsTable
+      Events:
+        GetJobApplication:
+          Type: Api
+          Properties:
+            RestApiId: !Ref JobApplicationsApi
+            Path: /applications/{id}
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - get.ts
+
+  UpdateJobApplicationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub update-job-application-${Environment}
+      CodeUri: src/handlers/
+      Handler: update.handler
+      Description: Update an existing job application
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobApplicationsTable
+      Events:
+        UpdateJobApplication:
+          Type: Api
+          Properties:
+            RestApiId: !Ref JobApplicationsApi
+            Path: /applications/{id}
+            Method: PUT
+            Auth:
+              ApiKeyRequired: true
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - update.ts
+
+  DeleteJobApplicationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub delete-job-application-${Environment}
+      CodeUri: src/handlers/
+      Handler: delete.handler
+      Description: Delete a job application
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobApplicationsTable
+      Events:
+        DeleteJobApplication:
+          Type: Api
+          Properties:
+            RestApiId: !Ref JobApplicationsApi
+            Path: /applications/{id}
+            Method: DELETE
+            Auth:
+              ApiKeyRequired: true
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - delete.ts
+
+  # ============================================================================
+  # CloudWatch Alarms
+  # ============================================================================
+  ApiGateway5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub job-applications-api-5xx-${Environment}
+      AlarmDescription: Alarm when API returns 5xx errors
+      MetricName: 5XXError
+      Namespace: AWS/ApiGateway
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub job-applications-api-${Environment}
+
+  LambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub job-applications-lambda-errors-${Environment}
+      AlarmDescription: Alarm when Lambda functions have errors
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CreateJobApplicationFunction
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway endpoint URL
+    Value: !Sub https://${JobApplicationsApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}
+
+  ApiId:
+    Description: API Gateway API ID
+    Value: !Ref JobApplicationsApi
+
+  TableName:
+    Description: DynamoDB table name
+    Value: !Ref JobApplicationsTable
+
+  TableArn:
+    Description: DynamoDB table ARN
+    Value: !GetAtt JobApplicationsTable.Arn
